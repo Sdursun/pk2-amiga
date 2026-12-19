@@ -1,0 +1,74 @@
+# Pekka Kana 2 - AmigaOS 3.x (68020+, FPU, RTG or AGA) build
+#
+# Cross compile with Bebbo's amiga-gcc, e.g. in Docker:
+#   docker run --rm -v "$PWD:/w" -w /w sacredbanana/amiga-compiler:m68k-amigaos make -f Makefile.amiga -j8
+#
+# "make -f Makefile.amiga" - builds bin-amiga/PekkaKana2
+# "make -f Makefile.amiga dist" - also copies the game data, icon and licences to bin-amiga/
+# "make -f Makefile.amiga clean" - removes the objects and the executable
+
+CXX = m68k-amigaos-g++
+CC  = m68k-amigaos-gcc
+
+CPUFLAGS = -m68020-60 -m68881
+OPTFLAGS = -O2 -fomit-frame-pointer
+# GCC merges sin()+cos() of the same angle into a cexp() call, and that
+# call doesn't match libm's cexp() in this toolchain: garbage results.
+OPTFLAGS += -fno-builtin-sin -fno-builtin-cos -fno-builtin-cexp
+
+CXXFLAGS = $(CPUFLAGS) $(OPTFLAGS) -noixemul -std=gnu++11 -Wall \
+           -fno-exceptions -fno-rtti \
+           -DPK2_PORTABLE -DCOMMIT_HASH='"amiga"' \
+           -Isrc/amiga/sdl -Isrc -Iexternal/ibxm
+CFLAGS   = $(CPUFLAGS) $(OPTFLAGS) -noixemul -Wall -Iexternal/ibxm
+LDFLAGS  = $(CPUFLAGS) -noixemul
+LIBS     = -lpng -lz -lm -ldebug
+# Makes the program swap to its own stack of __stack bytes (Workbench start)
+SWAPSTACK = $(shell $(CC) -noixemul -print-file-name=swapstack.o)
+
+SRC_DIR   = src/
+BIN_DIR   = bin-amiga/
+BUILD_DIR = build-amiga/
+
+# Game and engine sources, without the SDL based parts of the engine
+PK2_SRC := $(wildcard $(SRC_DIR)*.cpp $(SRC_DIR)*/*.cpp)
+PK2_SRC := $(filter-out $(SRC_DIR)engine/Piste.cpp $(SRC_DIR)engine/PRender.cpp \
+                        $(SRC_DIR)engine/PInput.cpp $(SRC_DIR)engine/PSound.cpp, $(PK2_SRC))
+PK2_SRC += $(wildcard $(SRC_DIR)amiga/*.cpp $(SRC_DIR)amiga/sdl/*.cpp)
+
+PK2_OBJ := $(patsubst $(SRC_DIR)%.cpp,$(BUILD_DIR)%.o,$(PK2_SRC))
+C_OBJ   := $(BUILD_DIR)external/ibxm.o
+
+PK2_BIN = $(BIN_DIR)PekkaKana2
+
+all: $(PK2_BIN)
+
+$(PK2_BIN): $(PK2_OBJ) $(C_OBJ)
+	@echo -Linking Pekka Kana 2
+	@mkdir -p $(dir $@)
+	@$(CXX) $(LDFLAGS) $^ $(SWAPSTACK) $(LIBS) -o $@
+
+-include $(PK2_OBJ:.o=.d)
+
+$(BUILD_DIR)%.o: $(SRC_DIR)%.cpp
+	@echo -Compiling $<
+	@mkdir -p $(dir $@)
+	@$(CXX) $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD_DIR)external/ibxm.o: external/ibxm/ibxm.c
+	@echo -Compiling $<
+	@mkdir -p $(dir $@)
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+dist: $(PK2_BIN)
+	@mkdir -p $(BIN_DIR)res
+	@cp -r res/episodes res/gfx res/language res/music res/sfx res/sprites $(BIN_DIR)res/
+	@rm -rf $(BIN_DIR)res/gfx/manual
+	@cp src/amiga/PekkaKana2.info README-AMIGA.md licence.txt $(BIN_DIR)
+	@cp external/ibxm/licence.txt $(BIN_DIR)licence-ibxm.txt
+
+# Keeps bin-amiga/res (game data and the player's saves in res/data)
+clean:
+	@rm -rf $(BUILD_DIR) $(PK2_BIN)
+
+.PHONY: all dist clean

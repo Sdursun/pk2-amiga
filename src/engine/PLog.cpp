@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdarg>
+#include <cstdlib>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -15,6 +16,10 @@
 #endif
 
 #include <SDL_mutex.h>
+
+#ifdef __amigaos__
+extern "C" void KPutStr(const char* str);
+#endif
 
 #define ANSI_COLOR_BLUE    "\x1b[34m"
 #define ANSI_COLOR_GREEN   "\x1b[32m"
@@ -35,6 +40,10 @@ static PFile::RW* log_file = NULL;
 static u8 log_level = 0;
 static bool print_to_stdout = false;
 
+#ifdef __amigaos__
+static bool print_to_serial = false;
+#endif
+
 static SDL_mutex* mutex = NULL;
 
 void Init(u8 level, PFile::Path file, bool to_stdout) {
@@ -53,6 +62,11 @@ void Init(u8 level, PFile::Path file, bool to_stdout) {
         log_file = file.GetRW("w");
     
     print_to_stdout = to_stdout;
+
+    #ifdef __amigaos__
+    // Off by default: at 9600 baud the log of one level takes half a minute
+    print_to_serial = getenv("PK2_SERIAL") != NULL || getenv("PK2_PROFILE") != NULL;
+    #endif
 
 }
 
@@ -157,6 +171,21 @@ void Write(u8 level, const char* origin, const char* format, ...) {
         write_on_file(level_name, origin, format, &args);
 
     }
+
+    #ifdef __amigaos__
+    // Also to the serial port on request (survives a crash)
+    if (print_to_serial) {
+        char buffer[512];
+        va_end(args);
+        va_start(args, format);
+        int n = snprintf(buffer, sizeof(buffer), "PK2 %s: ", origin);
+        vsnprintf(buffer + n, sizeof(buffer) - n - 2, format, args);
+        strcat(buffer, "\n");
+        KPutStr(buffer);
+    }
+    if (print_to_stdout)
+        fflush(stdout); // don't keep it buffered
+    #endif
     
     va_end(args);
 

@@ -13,6 +13,186 @@
 #include <cstring>
 
 
+
+/* -------- Portable .spr reader -----------------------------------------------------------------------
+   The .spr files are the in-memory structs of the original x86 build:
+   little endian, natural alignment (u32 on 4, double on 8). Decode them
+   field by field so that big endian / differently aligned CPUs (m68k) work. */
+
+namespace {
+
+struct SprReader {
+
+	const u8* buf;
+	size_t len, off;
+
+	void align(size_t a) { off = (off + a - 1) & ~(a - 1); }
+
+	u8 byte() { return off < len ? buf[off++] : 0; }
+
+	void get(u8& v)   { v = byte(); }
+	void get(bool& v) { v = byte() != 0; }
+
+	void get(u32& v) {
+		align(4);
+		v = (u32)byte(); v |= (u32)byte() << 8; v |= (u32)byte() << 16; v |= (u32)byte() << 24;
+	}
+
+	void get(double& v) {
+		align(8);
+		u64 bits = 0;
+		for (int i = 0; i < 8; i++) bits |= (u64)byte() << (8 * i);
+		memcpy(&v, &bits, sizeof(v));
+	}
+
+	void get(char* s, size_t n) {
+		for (size_t i = 0; i < n; i++) s[i] = (char)byte();
+		s[n - 1] = '\0';
+	}
+
+	void get(PK2SPRITE_ANIMAATIO& a) {
+		for (int i = 0; i < ANIMATION_SEQUENCE_SIZE; i++) a.sekvenssi[i] = byte();
+		get(a.frameja);
+		get(a.looppi);
+	}
+
+	template <typename T, size_t N> void get(T (&arr)[N]) { for (size_t i = 0; i < N; i++) get(arr[i]); }
+	template <size_t N> void get(char (&s)[N]) { get(s, N); }
+	template <size_t N, size_t M> void get(char (&s)[N][M]) { for (size_t i = 0; i < N; i++) get(s[i], M); }
+
+};
+
+// Common head of all versions, with the name length of the version
+template <typename P> void read_head(SprReader& r, P& p) {
+	r.get(p.tyyppi);
+	r.get(p.kuvatiedosto);
+	r.get(p.aanitiedostot);
+	r.get(p.aanet);
+	r.get(p.frameja);
+	r.get(p.animaatiot);
+	r.get(p.animaatioita);
+	r.get(p.frame_rate);
+	r.get(p.kuva_x);
+	r.get(p.kuva_y);
+	r.get(p.kuva_frame_leveys);
+	r.get(p.kuva_frame_korkeus);
+	r.get(p.kuva_frame_vali);
+	r.get(p.nimi);
+	r.get(p.leveys);
+	r.get(p.korkeus);
+	r.get(p.weight);
+	r.get(p.vihollinen);
+	r.get(p.energia);
+	r.get(p.vahinko);
+}
+
+void read_proto(SprReader& r, PrototypeClass10& p) {
+	read_head(r, p);
+	r.get(p.pisteet);
+	r.get(p.AI);
+	r.get(p.suojaus);
+	r.get(p.max_hyppy);
+	r.get(p.max_nopeus);
+	r.get(p.charge_time);
+	r.get(p.vari);
+	r.get(p.este);
+	r.get(p.tuhoutuminen);
+	r.get(p.muutos_sprite);
+	r.get(p.bonus_sprite);
+	r.get(p.ammus1_sprite);
+	r.get(p.ammus2_sprite);
+	r.get(p.avain);
+}
+
+template <typename P> void read_v11_body(SprReader& r, P& p) {
+	r.get(p.vahinko_tyyppi);
+	r.get(p.suojaus);
+	r.get(p.pisteet);
+	r.get(p.AI);
+	r.get(p.max_hyppy);
+	r.get(p.max_nopeus);
+	r.get(p.charge_time);
+	r.get(p.vari);
+	r.get(p.este);
+	r.get(p.tuhoutuminen);
+	r.get(p.avain);
+	r.get(p.vibrate);
+	r.get(p.bonusten_lkm);
+	r.get(p.attack1_time);
+	r.get(p.attack2_time);
+	r.get(p.pallarx_kerroin);
+	r.get(p.muutos_sprite);
+	r.get(p.bonus_sprite);
+	r.get(p.ammus1_sprite);
+	r.get(p.ammus2_sprite);
+}
+
+void read_proto(SprReader& r, PrototypeClass11& p) {
+	read_head(r, p);
+	read_v11_body(r, p);
+}
+
+void read_proto(SprReader& r, PrototypeClass12& p) {
+	read_head(r, p);
+	read_v11_body(r, p);
+	r.get(p.tiletarkistus);
+	r.get(p.aani_frq);
+	r.get(p.random_frq);
+	r.get(p.este_ylos);
+	r.get(p.este_alas);
+	r.get(p.este_oikealle);
+	r.get(p.este_vasemmalle);
+}
+
+void read_proto(SprReader& r, PrototypeClass13& p) {
+	read_head(r, p);
+	r.get(p.vahinko_tyyppi);
+	r.get(p.suojaus);
+	r.get(p.pisteet);
+	r.get(p.AI);
+	r.get(p.max_hyppy);
+	r.get(p.max_nopeus);          // double in 1.3
+	r.get(p.charge_time);
+	r.get(p.vari);
+	r.get(p.este);
+	r.get(p.tuhoutuminen);
+	r.get(p.avain);
+	r.get(p.vibrate);
+	r.get(p.bonusten_lkm);
+	r.get(p.attack1_time);
+	r.get(p.attack2_time);
+	r.get(p.pallarx_kerroin);
+	r.get(p.muutos_sprite);
+	r.get(p.bonus_sprite);
+	r.get(p.ammus1_sprite);
+	r.get(p.ammus2_sprite);
+	r.get(p.tiletarkistus);
+	r.get(p.aani_frq);
+	r.get(p.random_frq);
+	r.get(p.este_ylos);
+	r.get(p.este_alas);
+	r.get(p.este_oikealle);
+	r.get(p.este_vasemmalle);
+	r.get(p.lapinakyvyys);
+	r.get(p.hehkuu);
+	r.get(p.tulitauko);
+	r.get(p.can_glide);
+	r.get(p.boss);
+	r.get(p.bonus_always);
+	r.get(p.can_swim);
+}
+
+template <typename P> void load_proto(PFile::RW* file, P& proto) {
+	static u8 buffer[4096];
+	memset(&proto, 0, sizeof(proto));
+	int n = file->read(buffer, sizeof(buffer));
+	if (n < 0) n = 0;
+	SprReader r = { buffer, (size_t)n, 0 };
+	read_proto(r, proto);
+}
+
+}
+
 /* -------- SpriteClass Prototyyppi ------------------------------------------------------------------ */
 
 PrototypeClass::PrototypeClass(){
@@ -622,7 +802,7 @@ int PrototypeClass::Load(PFile::Path path){
 	if (strcmp(versio,"1.0") == 0){
 		this->Uusi();
 		PrototypeClass10 proto;
-		file->read(&proto, sizeof(proto));
+		load_proto(file, proto);
 		this->SetProto10(proto);
 		strcpy(this->versio,versio);
 		strcpy(this->tiedosto, filename.c_str());
@@ -630,7 +810,7 @@ int PrototypeClass::Load(PFile::Path path){
 	if (strcmp(versio,"1.1") == 0){
 		this->Uusi();
 		PrototypeClass11 proto;
-		file->read(&proto, sizeof(proto));
+		load_proto(file, proto);
 		this->SetProto11(proto);
 		strcpy(this->versio,versio);
 		strcpy(this->tiedosto, filename.c_str());
@@ -638,7 +818,7 @@ int PrototypeClass::Load(PFile::Path path){
 	if (strcmp(versio,"1.2") == 0){
 		this->Uusi();
 		PrototypeClass12 proto;
-		file->read(&proto, sizeof(proto));
+		load_proto(file, proto);
 		this->SetProto12(proto);
 		strcpy(this->versio,versio);
 		strcpy(this->tiedosto, filename.c_str());
@@ -646,7 +826,7 @@ int PrototypeClass::Load(PFile::Path path){
 	if (strcmp(versio,"1.3") == 0){
 		this->Uusi();
 		PrototypeClass13 proto;
-		file->read(&proto, sizeof(proto));
+		load_proto(file, proto);
 		this->SetProto13(proto);
 		strcpy(this->versio,versio);
 		strcpy(this->tiedosto, filename.c_str());

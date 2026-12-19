@@ -1,6 +1,8 @@
 /bin/
 /build/
 /doc/
+/bin-amiga/
+/build-amiga/
 
 /res/episodes/*
 !/res/episodes/rooster island 1/

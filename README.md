@@ -1,3 +1,7 @@
+> **AmigaOS 3.x port:** this is an unofficial fork of [danilolc/pk2](https://github.com/danilolc/pk2)
+> with a native Amiga version (68020+ with FPU, RTG or AGA).
+> See [README-AMIGA.md](README-AMIGA.md).
+
 ![pekka](res/gfx/manual/pekka.png?raw=true)
 
 Copyright (c) 2003 Janne Kivilahti

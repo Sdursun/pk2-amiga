@@ -500,7 +500,19 @@ std::vector<std::string> scan_file(const char* dir, const char* type) {
 
 		if( namelist[i]->d_name[0] != '.' ) {
 
-			if(type[0] == '/' && namelist[i]->d_type == DT_DIR) {
+			bool is_dir = namelist[i]->d_type == DT_DIR;
+			#ifdef __amigaos__
+			// libnix's scandir() leaves d_type uninitialized
+			if (true) {
+			#else
+			if (namelist[i]->d_type == DT_UNKNOWN) {
+			#endif
+				std::string full = std::string(dir) + PE_SEP + namelist[i]->d_name;
+				struct stat st;
+				is_dir = stat(full.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+			}
+
+			if(type[0] == '/' && is_dir) {
 
 				result.push_back(namelist[i]->d_name);
 				continue;

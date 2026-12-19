@@ -25,8 +25,18 @@ bool force_mobile = false;
 
 int Setcwd() {
 
-	#ifdef __ANDROID__
+	#if defined(__ANDROID__)
 
+	return 0;
+
+	#elif defined(__amigaos__)
+
+	// Data is in PROGDIR:res or in PROGDIR: itself
+	if (chdir("PROGDIR:") != 0)
+		return -1;
+	struct stat st;
+	if (stat("res", &st) == 0 && S_ISDIR(st.st_mode))
+		return chdir("res");
 	return 0;
 	
 	#else
@@ -132,6 +142,33 @@ int RenameDir(std::string old_path, std::string new_path) {
 
 	// TODO
 	return 1;
+
+}
+
+#elif defined(__amigaos__)
+
+static std::string strip_sep(std::string path) {
+	while (path.size() > 1 && path.back() == '/' && path[path.size() - 2] != ':')
+		path.pop_back();
+	return path;
+}
+
+int CreateDir(std::string path) {
+
+	return mkdir(strip_sep(path).c_str(), 0700);
+
+}
+
+int RemoveDir(std::string path) {
+
+	std::string command = "Delete >NIL: \"" + strip_sep(path) + "\" ALL QUIET FORCE";
+	return system(command.c_str());
+
+}
+
+int RenameDir(std::string old_path, std::string new_path) {
+
+	return rename(strip_sep(old_path).c_str(), strip_sep(new_path).c_str());
 
 }
 

@@ -15,8 +15,13 @@
 #include <cmath>
 #include <string>
 
+#ifdef __amigaos__
+int screen_width  = 640;
+int screen_height = 480;
+#else
 int screen_width  = 800;
 int screen_height = 480;
+#endif
 
 bool audio_multi_thread = true;
 int audio_buffer_size = 1024;
@@ -283,6 +288,12 @@ int Set_Screen_Mode(int mode) {
 
 	if (err == 1)
 		return -1;
+
+	#ifdef __amigaos__
+	// One 640x480 8-bit screen on the Amiga
+	Set_Screen_Size(640, 480);
+	return 0;
+	#endif
 
 	if (mode == SETTINGS_MODE_CRT) {
 		Set_Screen_Size(640, 480);

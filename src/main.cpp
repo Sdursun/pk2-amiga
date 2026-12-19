@@ -171,6 +171,12 @@ int main(int argc, char *argv[]) {
 		print_logs = false;
 	#endif
 
+	#ifdef __amigaos__
+		// Started from Workbench: no console window for the log
+		if (argc == 0)
+			print_logs = false;
+	#endif
+
 	// Read args
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "version") == 0) {
@@ -237,7 +243,11 @@ int main(int argc, char *argv[]) {
 
 	#ifdef PK2_PORTABLE
 
+	#ifdef __amigaos__
+	data_path = "data" PE_SEP;
+	#else
 	data_path = "." PE_SEP "data" PE_SEP;
+	#endif
 	PUtils::CreateDir(data_path);
 
 	#else
