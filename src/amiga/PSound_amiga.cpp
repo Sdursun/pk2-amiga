@@ -13,6 +13,7 @@
 #include <dos/dos.h>
 #include <dos/dostags.h>
 #include <devices/ahi.h>
+#include <exec/execbase.h>
 
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -29,8 +30,11 @@ namespace PSound {
 
 /* ------------------------------------------------------------------ */
 
-static const int OUT_RATE    = 22050;
-static const int BUF_FRAMES  = 1024;          // per AHI buffer (~46 ms)
+static const int MAX_RATE    = 48000;
+static const int MAX_FRAMES  = 2048;
+static int       out_rate    = 22050;         // set once by the audio process
+static int       buf_frames  = 1024;          // per AHI buffer (35 - 46 ms)
+static bool      interpolate = false;         // smoother music, for fast CPUs
 static const int MAX_SOUNDS  = 300;
 
 struct Sfx {
@@ -132,9 +136,11 @@ static void render_sfx(int* dst, int frames) {
 
 		for (int i = 0; i < frames; i++) {
 			if (pos >= end) { ch->playing = false; break; }
-			int s = data[pos >> 16];
-			d[0] += s * vl;     // 8-bit * 256 = 16-bit range
-			d[1] += s * vr;
+			// linear interpolation (data has one extra sample at the end)
+			int a = data[pos >> 16], b = data[(pos >> 16) + 1];
+			int s = (a << 8) + (((b - a) * (int)(pos & 0xFFFF)) >> 8);   // 16-bit
+			d[0] += (s * vl) >> 8;
+			d[1] += (s * vr) >> 8;
 			d += 2;
 			pos += step;
 		}
@@ -142,6 +148,27 @@ static void render_sfx(int* dst, int frames) {
 		ch->pos = pos;
 
 	}
+
+}
+
+// Music alone nearly fills the 16-bit range, so leave some room for the
+// sound effects and round off the peaks instead of cutting them.
+static inline int limit(int v) {
+
+	const int KNEE = 20000, ROOM = 32767 - KNEE;
+
+	v = v * 3 / 4;
+	if (v > KNEE) {
+		int x = v - KNEE;
+		if (x > 100000) x = 100000;
+		return KNEE + x * ROOM / (x + ROOM);
+	}
+	if (v < -KNEE) {
+		int x = -v - KNEE;
+		if (x > 100000) x = 100000;
+		return -KNEE - x * ROOM / (x + ROOM);
+	}
+	return v;
 
 }
 
@@ -154,16 +181,51 @@ static void mix(s16* out, int frames) {
 	render_sfx(mix_buf, frames);
 	ReleaseSemaphore(&lock);
 
-	for (int i = 0; i < frames * 2; i++) {
-		int v = mix_buf[i];
-		if (v > 32767) v = 32767;
-		else if (v < -32768) v = -32768;
-		out[i] = (s16)v;
-	}
+	for (int i = 0; i < frames * 2; i++)
+		out[i] = (s16)limit(mix_buf[i]);
 
 }
 
 /* ------------------------------------------------------------------ audio process */
+
+// The mixing frequency set for AHI's default unit (0 = unknown). Playing at
+// this rate avoids AHI's resampling, which adds noise.
+static int ahi_unit_rate(void) {
+
+	static u8 buf[2048];
+
+	BPTR f = Open((CONST_STRPTR)"ENV:Sys/ahi.prefs", MODE_OLDFILE);
+	if (!f) return 0;
+	LONG len = FRead(f, buf, 1, sizeof(buf));
+	Close(f);
+
+	if (len < 12 || memcmp(buf, "FORM", 4) || memcmp(buf + 8, "PREF", 4)) return 0;
+
+	for (LONG off = 12; off + 8 <= len; ) {
+
+		ULONG size;
+		memcpy(&size, buf + off + 4, 4);
+		if (size > (ULONG)(len - off - 8)) break;
+
+		if (!memcmp(buf + off, "AHIU", 4) && size >= 12) {
+
+			struct AHIUnitPrefs p;
+			memset(&p, 0, sizeof(p));
+			memcpy(&p, buf + off + 8, size < sizeof(p) ? size : sizeof(p));
+
+			if (p.ahiup_Unit == AHI_DEFAULT_UNIT) {
+				return (int)p.ahiup_Frequency;
+			}
+
+		}
+
+		off += 8 + ((size + 1) & ~1UL);
+
+	}
+
+	return 0;
+
+}
 
 static void audio_entry(void) {
 
@@ -190,6 +252,14 @@ static void audio_entry(void) {
 
 	} else {
 
+		// The slower CPUs stay at 22 kHz without interpolation
+		if (SysBase->AttnFlags & AFF_68040) {
+			int rate = ahi_unit_rate();
+			if (rate >= 16000 && rate <= MAX_RATE) out_rate = rate;
+			interpolate = true;
+		}
+		buf_frames = out_rate > 30000 ? 2048 : 1024;
+
 		audio_state = 1;
 
 		struct AHIRequest* link = NULL;
@@ -197,15 +267,15 @@ static void audio_entry(void) {
 
 		while (1) {
 
-			mix(out_buf[cur], BUF_FRAMES);
+			mix(out_buf[cur], buf_frames);
 
 			struct AHIRequest* r = req[cur];
 			r->ahir_Std.io_Message.mn_Node.ln_Pri = 0;
 			r->ahir_Std.io_Command = CMD_WRITE;
 			r->ahir_Std.io_Data    = out_buf[cur];
-			r->ahir_Std.io_Length  = BUF_FRAMES * 2 * sizeof(s16);
+			r->ahir_Std.io_Length  = buf_frames * 2 * sizeof(s16);
 			r->ahir_Std.io_Offset  = 0;
-			r->ahir_Frequency      = OUT_RATE;
+			r->ahir_Frequency      = out_rate;
 			r->ahir_Type           = AHIST_S16S;
 			r->ahir_Volume         = 0x10000;
 			r->ahir_Position       = 0x8000;
@@ -290,8 +360,9 @@ static bool parse_wav(const u8* buf, size_t len, Sfx* out) {
 	u32 frame = nch * (bits / 8);
 	u32 count = data_len / frame;
 
-	s8* samples = (s8*)malloc(count ? count : 1);
+	s8* samples = (s8*)malloc(count + 1);
 	if (!samples) return false;
+	samples[count] = 0;   // for the interpolation
 
 	for (u32 i = 0; i < count; i++) {
 		const u8* f = data + i * frame;
@@ -403,7 +474,7 @@ int play_sfx(int index, int volume, int panoramic, int freq) {
 	calc_volume(panoramic, volume, &vl, &vr);
 
 	// The game's freq is relative to 22050 Hz
-	u32 step = (u32)(((u64)sounds[index].rate * freq / 22050 << 16) / OUT_RATE);
+	u32 step = (u32)(((u64)sounds[index].rate * freq / 22050 << 16) / out_rate);
 
 	ObtainSemaphore(&lock);
 	Channel* ch = &channels[channel];
@@ -482,7 +553,7 @@ static bool load_music(PFile::Path path, Music* m) {
 		return false;
 	}
 
-	struct replay* rep = new_replay(mod, OUT_RATE, 0);
+	struct replay* rep = new_replay(mod, out_rate, interpolate ? 1 : 0);
 	if (!rep) {
 		dispose_module(mod);
 		free(buf);
@@ -605,16 +676,30 @@ int load_overlay_music(PFile::Path path) {
 
 /* ------------------------------------------------------------------ init */
 
+// Also called by exit(): the process must never outlive the program
+static void stop_audio() {
+
+	if (!ready) return;
+
+	Forbid();
+	if (audio_proc)
+		Signal((struct Task*)audio_proc, SIGBREAKF_CTRL_C);
+	Permit();
+	Wait(1UL << done_signal);
+	ready = false;
+
+}
+
 int init(int, bool) {
 
 	memset(sounds, 0, sizeof(sounds));
 	memset(channels, 0, sizeof(channels));
 	InitSemaphore(&lock);
 
-	mus_buf = (int*)malloc(calculate_mix_buf_len(OUT_RATE) * sizeof(int));
-	mix_buf = (int*)malloc(BUF_FRAMES * 2 * sizeof(int));
-	out_buf[0] = (s16*)AllocMem(BUF_FRAMES * 2 * sizeof(s16), MEMF_PUBLIC | MEMF_CLEAR);
-	out_buf[1] = (s16*)AllocMem(BUF_FRAMES * 2 * sizeof(s16), MEMF_PUBLIC | MEMF_CLEAR);
+	mus_buf = (int*)malloc(calculate_mix_buf_len(MAX_RATE) * sizeof(int));
+	mix_buf = (int*)malloc(MAX_FRAMES * 2 * sizeof(int));
+	out_buf[0] = (s16*)AllocMem(MAX_FRAMES * 2 * sizeof(s16), MEMF_PUBLIC | MEMF_CLEAR);
+	out_buf[1] = (s16*)AllocMem(MAX_FRAMES * 2 * sizeof(s16), MEMF_PUBLIC | MEMF_CLEAR);
 
 	if (!mus_buf || !mix_buf || !out_buf[0] || !out_buf[1]) {
 		PLog::Write(PLog::ERR, "PSound", "Out of memory");
@@ -654,7 +739,8 @@ int init(int, bool) {
 	}
 
 	ready = true;
-	PLog::Write(PLog::DEBUG, "PSound", "AHI audio running, %i Hz", OUT_RATE);
+	atexit(stop_audio);
+	PLog::Write(PLog::DEBUG, "PSound", "AHI audio running, %i Hz", out_rate);
 	return 0;
 
 }
@@ -672,14 +758,7 @@ int update() {
 
 int terminate() {
 
-	if (ready) {
-		Forbid();
-		if (audio_proc)
-			Signal((struct Task*)audio_proc, SIGBREAKF_CTRL_C);
-		Permit();
-		Wait(1UL << done_signal);
-		ready = false;
-	}
+	stop_audio();
 
 	if (done_signal != -1) {
 		FreeSignal(done_signal);
@@ -691,8 +770,8 @@ int terminate() {
 	free_music(&music);
 	free_music(&overlay);
 
-	if (out_buf[0]) FreeMem(out_buf[0], BUF_FRAMES * 2 * sizeof(s16));
-	if (out_buf[1]) FreeMem(out_buf[1], BUF_FRAMES * 2 * sizeof(s16));
+	if (out_buf[0]) FreeMem(out_buf[0], MAX_FRAMES * 2 * sizeof(s16));
+	if (out_buf[1]) FreeMem(out_buf[1], MAX_FRAMES * 2 * sizeof(s16));
 	out_buf[0] = out_buf[1] = NULL;
 	free(mus_buf); mus_buf = NULL;
 	free(mix_buf); mix_buf = NULL;

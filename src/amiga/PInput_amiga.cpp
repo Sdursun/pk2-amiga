@@ -1,9 +1,12 @@
 // PInput for AmigaOS 3: keyboard and mouse through IDCMP, joystick /
-// CD32 pad through lowlevel.library.
+// CD32 pad through lowlevel.library, Xbox pads with analog stick and rumble
+// through the xbox360w USB class (https://github.com/mariuszk911/x360w-class).
 #include "engine/PInput.hpp"
 #include "engine/PLog.hpp"
 #include "engine/PDraw.hpp"
 #include "amiga/amiga.hpp"
+
+#include <SDL.h>
 
 #include <cstring>
 #include <cstdlib>
@@ -18,6 +21,8 @@
 #include <proto/intuition.h>
 #include <proto/keymap.h>
 #include <proto/lowlevel.h>
+
+#include "xbox360w.h"
 
 struct Library* LowLevelBase = NULL;
 struct Library* KeymapBase = NULL;
@@ -36,6 +41,15 @@ static bool raw_down[128];
 static bool raw_seen_down[128];     // went down during the current pump
 static bool raw_release_late[128];  // released in the same pump: release next frame
 static bool mouse_l = false, mouse_r = false;
+
+static struct XB360WPad pad;        // copy of the Xbox pad's state
+static bool pad_ok = false;         // an Xbox pad is connected
+static int  pad_slot = -1;
+static float axis_x = 0, axis_y = 0;    // left stick, dead zone removed, down = +
+static u16  vibration = 0;
+static bool rumbling = false;
+static u32  rumble_end = 0;
+
 static int  mouse_px = 0, mouse_py = 0;   // pointer position on the screen
 
 // Amiga raw key codes for PInput::KEY (0xFF = none)
@@ -127,7 +141,36 @@ const char* KeyName(u8 key) {
 
 }
 
+static const float STICK_DIGITAL = 0.95f;  // full tilt also counts as left/right
+static const float STICK_UP_DOWN = 0.6f;
+
+static bool pad_down(u32 key) {
+
+	UWORD b = pad.buttons;
+
+	switch (key) {
+		case JOY_UP:    return (b & XB360W_UP)    || axis_y < -STICK_UP_DOWN;
+		case JOY_DOWN:  return (b & XB360W_DOWN)  || axis_y >  STICK_UP_DOWN;
+		case JOY_LEFT:  return (b & XB360W_LEFT)  || axis_x < -STICK_DIGITAL;
+		case JOY_RIGHT: return (b & XB360W_RIGHT) || axis_x >  STICK_DIGITAL;
+		case JOY_A:     return b & XB360W_A;
+		case JOY_B:     return b & XB360W_B;
+		case JOY_X:     return b & XB360W_X;
+		case JOY_Y:     return b & XB360W_Y;
+		case JOY_START: return b & XB360W_START;
+		case JOY_BACK:  return b & XB360W_BACK;
+		case JOY_LEFTSTICK:     return b & XB360W_LS;
+		case JOY_RIGHTSTICK:    return b & XB360W_RS;
+		case JOY_LEFTSHOULDER:  return (b & XB360W_LB) || pad.lt > 100;
+		case JOY_RIGHTSHOULDER: return (b & XB360W_RB) || pad.rt > 100;
+		default: return false;
+	}
+
+}
+
 static bool joy_down(u32 key) {
+
+	if (pad_ok) return pad_down(key);
 
 	ULONG s = Amiga::joy_state;
 	ULONG type = s & JP_TYPE_MASK;
@@ -232,18 +275,123 @@ int ReadKeyboard(char* c) {
 
 /* ---------------- misc ---------------- */
 
-void SetVibration(u16) {}
+// The semaphore must be looked up every time: the class may be unloaded
+static struct XB360WState* lock_pads(bool exclusive) {
+
+	Forbid();
+	struct XB360WState* st = (struct XB360WState*)FindSemaphore((STRPTR)XB360W_SEMNAME);
+	if (st) {
+		if (exclusive) ObtainSemaphore(&st->sem);
+		else ObtainSemaphoreShared(&st->sem);
+	}
+	Permit();
+
+	if (st && st->version < XB360W_VERSION) {
+		ReleaseSemaphore(&st->sem);
+		st = NULL;
+	}
+	return st;
+
+}
+
+static float stick_value(WORD v) {
+
+	const float DEAD = 0.2f;
+
+	float f = v / 32767.f;
+	if (f > -DEAD && f < DEAD) return 0.f;
+	f = f > 0 ? (f - DEAD) / (1 - DEAD) : (f + DEAD) / (1 - DEAD);
+	if (f > 1.f) f = 1.f;
+	if (f < -1.f) f = -1.f;
+	return f;
+
+}
+
+static bool set_rumble(UBYTE strength) {
+
+	if (pad_slot < 0) return false;
+
+	struct XB360WState* st = lock_pads(true);
+	if (!st) return false;
+
+	bool ok = pad_slot < st->numpads && (strength == 0 || st->pad[pad_slot].connected);
+	if (ok) {
+		st->pad[pad_slot].rumble_l = strength;
+		st->pad[pad_slot].rumble_r = strength;
+	}
+	ReleaseSemaphore(&st->sem);
+	return ok;
+
+}
+
+static void stop_rumble() {
+
+	if (rumbling) set_rumble(0);
+	rumbling = false;
+
+}
+
+// Uses the pad on lowlevel.library's port 1, otherwise the first one
+static void read_pad() {
+
+	int slot = -1;
+
+	struct XB360WState* st = lock_pads(false);
+	if (st) {
+		int n = st->numpads < XB360W_NUMPADS ? st->numpads : XB360W_NUMPADS;
+		for (int i = 0; i < n; i++) {
+			if (!st->pad[i].connected) continue;
+			if (slot == -1) slot = i;
+			if (st->pad[i].port == 1) { slot = i; break; }
+		}
+		if (slot != -1) pad = st->pad[slot];
+		ReleaseSemaphore(&st->sem);
+	}
+
+	if (rumbling && (slot != pad_slot || (s32)(SDL_GetTicks() - rumble_end) >= 0))
+		stop_rumble();
+
+	pad_slot = slot;
+	pad_ok = slot != -1;
+	axis_x = pad_ok ?  stick_value(pad.lx) : 0.f;
+	axis_y = pad_ok ? -stick_value(pad.ly) : 0.f;
+
+}
+
+void SetVibration(u16 vib) {
+	vibration = vib;
+	if (!vib) stop_rumble();
+}
+
 bool ControllerFound() {
-	return (Amiga::joy_state & JP_TYPE_MASK) == JP_TYPE_GAMECTLR ||
+	return pad_ok ||
+	       (Amiga::joy_state & JP_TYPE_MASK) == JP_TYPE_GAMECTLR ||
 	       (Amiga::joy_state & JP_TYPE_MASK) == JP_TYPE_JOYSTK;
 }
-int  Vibrate(int) { return -1; }
+
+int Vibrate(int length) {
+
+	if (!pad_ok || !vibration) return -1;
+	if (!set_rumble(vibration >> 8)) return -1;
+
+	rumbling = true;
+	rumble_end = SDL_GetTicks() + length;
+	return 0;
+
+}
+
 void SetMousePosition(int, int) {}
 
 std::vector<touch_t> GetTouch() { return touchlist; }
 int GetTouchPos(float&, float&) { return -1; }
 
-float GetAxis(int) { return 0.f; }
+float GetAxis(int axis) {
+
+	if (axis == 0) return axis_x;
+	if (axis == 1) return axis_y;
+	return 0.f;
+
+}
 
 void UpdateMouse(bool keyMove, bool relative) {
 
@@ -276,10 +424,15 @@ void UpdateMouse(bool keyMove, bool relative) {
 
 		float delta_x = 0, delta_y = 0;
 
-		if (Keydown(JOY_LEFT))  delta_x += -3;
-		if (Keydown(JOY_RIGHT)) delta_x += 3;
-		if (Keydown(JOY_UP))    delta_y += -3;
-		if (Keydown(JOY_DOWN))  delta_y += 3;
+		if (axis_x != 0 || axis_y != 0) {
+			delta_x += axis_x * 3;
+			delta_y += axis_y * 3;
+		} else {
+			if (Keydown(JOY_LEFT))  delta_x += -3;
+			if (Keydown(JOY_RIGHT)) delta_x += 3;
+			if (Keydown(JOY_UP))    delta_y += -3;
+			if (Keydown(JOY_DOWN))  delta_y += 3;
+		}
 
 		if (Keydown(LEFT))  delta_x += -3;
 		if (Keydown(RIGHT)) delta_x += 3;
@@ -319,6 +472,10 @@ int init() {
 		PLog::Write(PLog::INFO, "PInput", "No lowlevel.library, joystick disabled");
 	}
 
+	read_pad();
+	if (pad_ok)
+		PLog::Write(PLog::DEBUG, "PInput", "Xbox pad %i found (analog stick, rumble)", pad_slot + 1);
+
 	return 0;
 }
 
@@ -339,6 +496,8 @@ int update() {
 }
 
 int terminate() {
+
+	stop_rumble();
 
 	if (LowLevelBase) { CloseLibrary(LowLevelBase); LowLevelBase = NULL; }
 	if (KeymapBase)   { CloseLibrary(KeymapBase);   KeymapBase = NULL; }
@@ -452,6 +611,7 @@ bool pump_events() {
 				memset(PInput::raw_release_late, 0, sizeof(PInput::raw_release_late));
 				PInput::mouse_l = PInput::mouse_r = false;
 				l_late = r_late = false;
+				PInput::stop_rumble();
 				break;
 
 		}
@@ -466,6 +626,7 @@ bool pump_events() {
 
 	if (LowLevelBase)
 		joy_state = ReadJoyPort(1);
+	PInput::read_pad();
 
 	return running;
 

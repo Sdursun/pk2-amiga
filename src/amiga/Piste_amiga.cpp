@@ -11,6 +11,11 @@
 // libnix: run on a stack of this size, whatever the shell or icon gives
 extern "C" { unsigned long __stack = 256 * 1024; }
 
+// libnix ends the program at once when Ctrl-C arrives during a file access.
+// That would leave the audio process running in freed memory and crash the
+// machine. Amiga::pump_events() handles Ctrl-C instead.
+extern "C" { void __chkabort(void) {} }
+
 namespace Piste {
 
 static int desired_fps = 60;
@@ -78,7 +83,7 @@ static void logic() {
 
 	u64 t2 = SDL_GetPerformanceCounter();
 
-	if (desired_fps > 0 && draw)
+	if (desired_fps > 0 && draw && !(Amiga::display_sync && desired_fps == 60))
 		wait_frame();
 
 	u64 t3 = SDL_GetPerformanceCounter();

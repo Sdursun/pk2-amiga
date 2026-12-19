@@ -65,7 +65,7 @@ void Init(u8 level, PFile::Path file, bool to_stdout) {
 
     #ifdef __amigaos__
     // Off by default: at 9600 baud the log of one level takes half a minute
-    print_to_serial = getenv("PK2_SERIAL") != NULL || getenv("PK2_PROFILE") != NULL;
+    print_to_serial = getenv("PK2_SERIAL") != NULL;
     #endif
 
 }

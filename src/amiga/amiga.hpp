@@ -16,4 +16,8 @@ bool pump_events();
 // Joystick / CD32 pad state (lowlevel.library), updated by pump_events
 extern unsigned long joy_state;
 
+// True when PRender::update() waits for the display (about 60 Hz), so the
+// main loop needs no timer. Off when the game runs at another frame rate.
+extern bool display_sync;
+
 }

@@ -19,7 +19,7 @@ OPTFLAGS += -fno-builtin-sin -fno-builtin-cos -fno-builtin-cexp
 CXXFLAGS = $(CPUFLAGS) $(OPTFLAGS) -noixemul -std=gnu++11 -Wall \
            -fno-exceptions -fno-rtti \
            -DPK2_PORTABLE -DCOMMIT_HASH='"amiga"' \
-           -Isrc/amiga/sdl -Isrc -Iexternal/ibxm
+           -Isrc/amiga/sdl -Isrc -Iexternal/ibxm -Iexternal/xbox360w
 CFLAGS   = $(CPUFLAGS) $(OPTFLAGS) -noixemul -Wall -Iexternal/ibxm
 LDFLAGS  = $(CPUFLAGS) -noixemul
 LIBS     = -lpng -lz -lm -ldebug
@@ -66,6 +66,7 @@ dist: $(PK2_BIN)
 	@rm -rf $(BIN_DIR)res/gfx/manual
 	@cp src/amiga/PekkaKana2.info README-AMIGA.md licence.txt $(BIN_DIR)
 	@cp external/ibxm/licence.txt $(BIN_DIR)licence-ibxm.txt
+	@cp external/xbox360w/licence.txt $(BIN_DIR)licence-xbox360w.txt
 
 # Keeps bin-amiga/res (game data and the player's saves in res/data)
 clean:

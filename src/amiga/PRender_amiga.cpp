@@ -7,6 +7,8 @@
 
 #include <SDL.h>
 
+#include <cstdlib>
+
 #include <exec/memory.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
@@ -24,6 +26,7 @@ struct Library* CyberGfxBase = NULL;
 namespace Amiga {
 struct Screen* screen = NULL;
 struct Window* window = NULL;
+bool display_sync = false;
 }
 
 namespace PRender {
@@ -34,6 +37,52 @@ static bool vsync_set = false;
 static Uint32 palette_version = 0;
 static UWORD* blank_pointer = NULL;
 static ULONG* rgb_table = NULL;   // LoadRGB32 table
+
+// Fast scrolling tears when the display is updated while it is drawn. RTG
+// cards copy the picture within the vertical blank, so wait for that. (Real
+// double buffering with ChangeScreenBuffer() is no option: it takes 50 ms with
+// the PiStorm's driver.)
+static u64 vbl_period = 0;       // EClock ticks
+static u64 last_vbl = 0;
+
+static void init_sync() {
+
+	Amiga::display_sync = false;
+	if (!use_cgx || getenv("PK2_NOVSYNC")) return;
+
+	// Measure the display: the delay gets us out of the blank just waited for
+	const int N = 30;
+	WaitBOVP(&Amiga::screen->ViewPort);
+	u64 t0 = SDL_GetPerformanceCounter();
+	for (int i = 0; i < N; i++) {
+		SDL_Delay(4);
+		WaitBOVP(&Amiga::screen->ViewPort);
+	}
+	last_vbl = SDL_GetPerformanceCounter();
+	vbl_period = (last_vbl - t0) / N;
+	if (!vbl_period) vbl_period = 1;
+
+	unsigned long hz10 = (unsigned long)(SDL_GetPerformanceFrequency() * 10 / vbl_period);
+	Amiga::display_sync = hz10 >= 570 && hz10 <= 630;
+	PLog::Write(PLog::DEBUG, "PRender", "Display %lu.%lu Hz%s", hz10 / 10, hz10 % 10,
+	            Amiga::display_sync ? ", synchronized" : "");
+
+}
+
+static void wait_blank() {
+
+	u64 gone = SDL_GetPerformanceCounter() - last_vbl;
+
+	// When running late don't wait, that would halve the frame rate
+	if (gone < vbl_period * 5 / 4) {
+		// Not twice in the same vertical blank
+		if (gone < vbl_period / 2)
+			SDL_Delay((u32)((vbl_period / 2 - gone) * 1000 / SDL_GetPerformanceFrequency()) + 1);
+		WaitBOVP(&Amiga::screen->ViewPort);
+	}
+	last_vbl = SDL_GetPerformanceCounter();
+
+}
 
 static void load_palette(SDL_Palette* pal) {
 	if (!rgb_table || !Amiga::screen) return;
@@ -164,6 +213,8 @@ int init(int width, int height, const char* name, const char*, int) {
 	SetRast(Amiga::window->RPort, 0);
 	palette_version = 0;
 
+	init_sync();
+
 	return 0;
 }
 
@@ -205,6 +256,9 @@ void update(void* _buffer8) {
 
 	int w = fb->w < scr_w ? fb->w : scr_w;
 	int h = fb->h < scr_h ? fb->h : scr_h;
+
+	if (Amiga::display_sync)
+		wait_blank();
 
 	if (use_cgx) {
 		WritePixelArray(fb->pixels, 0, 0, fb->pitch, Amiga::window->RPort,

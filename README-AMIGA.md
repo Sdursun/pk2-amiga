@@ -15,7 +15,7 @@ A native AmigaOS 3 port: no SDL at run time. The game draws into an 8-bit
   Without RTG it opens an AGA 640x480 8-bit mode (needs a 31 kHz monitor
   and is slow because of the chunky to planar conversion).
 - Plenty of fast RAM (tested with 480 MB; the real minimum isn't measured yet)
-- `ahi.device` for sound (optional), `lowlevel.library` for joystick / CD32 pad (optional)
+- `ahi.device` for sound (optional; the game uses the frequency set for unit 0), `lowlevel.library` for joystick / CD32 pad (optional)
 
 ## Running
 
@@ -25,13 +25,17 @@ executable), or copy `bin-amiga/` there after building it, and start `PekkaKana2
 
 Arguments as on the PC: `dev` (cheats), `fps` (show frames per second),
 `test "rooster island 1/level001.map"` (start a level directly).
-`Set PK2_PROFILE 1` before starting logs per frame timings to the serial port.
+`Set PK2_PROFILE 1` before starting logs per frame timings. On a 60 Hz RTG screen the
+game runs in step with the display; `Set PK2_NOVSYNC 1` turns that off.
 
 The log is in `res/data/log.txt`. `Set PK2_SERIAL 1` before starting also sends
 it to the serial port (survives a crash, but makes loading much slower).
 
 Controls: arrows, Left Alt (walk slow), Ctrl (attack 1), Left Shift (attack 2),
 Space (gift), Esc. Joystick in port 2: up = jump, fire = attack 1.
+Xbox pads work with analog stick and rumble through the
+[xbox360w](https://github.com/mariuszk911/x360w-class) USB class. Connect the pad
+before starting the game, or choose "use game controller" in the controls menu.
 Ctrl-C (or `Break`) from the Shell quits.
 
 ## Icon
@@ -58,8 +62,8 @@ Cross compiled with Bebbo's amiga-gcc in Docker:
 |---|---|
 | Minimal SDL2 subset (RWops, 8-bit surfaces and blits, BMP/PNG loading, timer) | `src/amiga/sdl/` |
 | Screen: custom screen, `WritePixelArray` (RTG) or `WriteChunkyPixels` (AGA), palette with `LoadRGB32` | `src/amiga/PRender_amiga.cpp` |
-| Keyboard and mouse (IDCMP), joystick (`lowlevel.library`) | `src/amiga/PInput_amiga.cpp` |
-| Sound: mixer process, `ahi.device` 16-bit stereo 22 kHz, XM/MOD/S3M with ibxm | `src/amiga/PSound_amiga.cpp`, `external/ibxm/` |
+| Keyboard and mouse (IDCMP), joystick (`lowlevel.library`), Xbox pads (`external/xbox360w/`) | `src/amiga/PInput_amiga.cpp` |
+| Sound: mixer process, `ahi.device` 16-bit stereo, XM/MOD/S3M with ibxm | `src/amiga/PSound_amiga.cpp`, `external/ibxm/` |
 | Main loop and frame timing (`timer.device` EClock) | `src/amiga/Piste_amiga.cpp` |
 
 Changes to the game code:
@@ -78,4 +82,6 @@ Changes to the game code:
 Pekka Kana 2 (c) 2003 Janne Kivilahti, MIT licence: `licence.txt`.
 ibxm (c) Martin Cameron, BSD licence: `external/ibxm/licence.txt`
 (`licence-ibxm.txt` in the release archive).
+xbox360w.h (c) Serkan, MIT licence: `external/xbox360w/licence.txt`
+(`licence-xbox360w.txt` in the release archive).
 The executable also contains libpng and zlib.

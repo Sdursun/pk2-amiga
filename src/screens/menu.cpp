@@ -1093,12 +1093,12 @@ void Draw_Menu_Controls() {
 
 	// TODO - Change this
 	if (Settings.vibration > 0){
-		if (Draw_Menu_Text("turn on vibration",100,90+my)){
+		if (Draw_Menu_Text("turn off vibration",100,90+my)){
 			Settings.vibration = 0;
 			PInput::SetVibration(Settings.vibration);
 		}
 	} else{
-		if (Draw_Menu_Text("turn off vibration",100,90+my)){
+		if (Draw_Menu_Text("turn on vibration",100,90+my)){
 			Settings.vibration = 0xFFFF/2;
 			PInput::SetVibration(Settings.vibration);
 		}
